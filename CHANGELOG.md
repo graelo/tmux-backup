@@ -17,6 +17,9 @@ and this project adheres to
 
 ### Changed
 
+- Migrate to the new `tmux-lib` API and require tmux 3.8 or later.
+- Restore reports an invalid archived window layout as an error instead of
+  panicking. The archive format is unchanged.
 - **Breaking (internal)**: `Backup::creation_date`, `Autosave::modified_at` and
   the `age` methods now use `jiff::civil::DateTime` instead of chrono's
   `NaiveDateTime`, and `Error` gains a `Time` variant

@@ -13,7 +13,13 @@ use crate::{
     Result,
     error::Error,
     management::archive::v1,
-    tmux::{self, Tmux, pane::Pane, session::Session, window::Window},
+    tmux::{
+        Tmux,
+        state::{
+            pane::{Pane, PaneId},
+            window::Window,
+        },
+    },
 };
 
 /// Name of the placeholder session.
@@ -63,19 +69,19 @@ pub fn restore<P: AsRef<Path>>(tmux: &Tmux, backup_filepath: P) -> Result<v1::Ov
                 continue;
             }
 
-            let session = session.clone();
-            let related_windows = metadata.windows_related_to(&session);
-            let related_panes: Vec<Vec<Pane>> = related_windows
+            let session_name = &session.name;
+            let related_windows = metadata.windows_related_to(session);
+            let related_panes = related_windows
                 .iter()
-                .map(|w| metadata.panes_related_to(w).into_iter().cloned().collect())
-                .collect();
+                .map(|window| metadata.panes_related_to(window))
+                .collect::<Result<Vec<_>>>()?;
             let panes_content_dirpath = panes_content_dir.clone();
             let default_command = default_command.as_str();
 
             handles.push(scope.spawn(move || {
                 restore_session(
                     tmux,
-                    session,
+                    session_name,
                     related_windows,
                     related_panes,
                     panes_content_dirpath,
@@ -132,9 +138,9 @@ pub fn restore<P: AsRef<Path>>(tmux: &Tmux, backup_filepath: P) -> Result<v1::Ov
 #[derive(Debug, Clone)]
 struct Pair {
     /// Pane definition from the backup.
-    source: tmux::pane::Pane,
+    source: Pane,
     /// Target pane id.
-    target: tmux::pane_id::PaneId,
+    target: PaneId,
 }
 
 /// Create a session along with its windows and panes.
@@ -148,18 +154,22 @@ struct Pair {
 /// multiple times).
 fn restore_session(
     tmux: &Tmux,
-    mut session: Session,
+    session_name: &str,
     session_windows: Vec<Window>,
-    panes_per_window: Vec<Vec<Pane>>,
+    panes_per_window: Vec<Vec<&Pane>>,
     panes_content_dir: PathBuf,
     default_command: &str,
 ) -> Result<()> {
     let mut pairs: Vec<Pair> = vec![];
 
-    // Create the session (first window and first pane as side-effects) or only windows & panes.
-
-    for (index, (src_window, src_panes)) in zip(&session_windows, &panes_per_window).enumerate() {
-        let first_pane = src_panes.first().unwrap(); // guaranteed
+    let mut target_session_id = None;
+    for (src_window, src_panes) in zip(&session_windows, &panes_per_window) {
+        let (first_pane, other_panes) = src_panes.split_first().ok_or_else(|| {
+            Error::MissingMetadata(format!(
+                "no panes for window `{}` in session `{session_name}`",
+                src_window.name
+            ))
+        })?;
         let content_filepath = panes_content_dir.join(format!("pane-{}.txt", first_pane.id));
         let pane_command = format!(
             "cat {} ; exec {}",
@@ -167,28 +177,33 @@ fn restore_session(
             default_command
         );
 
-        let (new_window_id, new_pane_id) = {
-            if index == 0 {
-                let (new_session_id, new_window_id, new_pane_id) =
-                    tmux.new_session(&session, src_window, first_pane, Some(&pane_command))?;
-                // Update session with the newly created session ID so that
-                // subsequent new_window() calls target the correct session.
-                session.id = new_session_id;
-                (new_window_id, new_pane_id)
-            } else {
-                tmux.new_window(&session, src_window, first_pane, Some(&pane_command))?
-            }
+        let (new_window_id, new_pane_id) = if let Some(session_id) = &target_session_id {
+            tmux.new_window(
+                session_id,
+                &src_window.name,
+                &first_pane.dirpath,
+                Some(&pane_command),
+            )?
+        } else {
+            let (session_id, window_id, pane_id) = tmux.new_session(
+                session_name,
+                &src_window.name,
+                &first_pane.dirpath,
+                Some(&pane_command),
+            )?;
+            target_session_id = Some(session_id);
+            (window_id, pane_id)
         };
 
         // 1b. Store the association between the original pane and this new pane.
         pairs.push(Pair {
-            source: first_pane.clone(),
+            source: (*first_pane).clone(),
             target: new_pane_id,
         });
 
         // 1c. Create the other panes of the first window, storing their association with the original
         //     panes for this first window. Each new pane is configured as the original pane.
-        for pane in src_panes.iter().skip(1) {
+        for &pane in other_panes {
             let content_filepath = panes_content_dir.join(format!("pane-{}.txt", pane.id));
             let pane_command = format!(
                 "cat {} ; exec {}",
@@ -196,7 +211,7 @@ fn restore_session(
                 default_command
             );
 
-            let new_pane_id = tmux.new_pane(pane, Some(&pane_command), &new_window_id)?;
+            let new_pane_id = tmux.new_pane(&new_window_id, &pane.dirpath, Some(&pane_command))?;
             pairs.push(Pair {
                 source: pane.clone(),
                 target: new_pane_id,
@@ -258,7 +273,6 @@ mod tests {
         use super::*;
         use std::path::PathBuf;
         use std::str::FromStr;
-        use tmux::pane_id::PaneId;
 
         fn make_test_pane(id: &str, command: &str, is_active: bool) -> Pane {
             Pane {

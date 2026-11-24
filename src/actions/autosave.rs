@@ -7,13 +7,17 @@ use std::thread;
 use tempfile::{NamedTempFile, TempDir};
 
 use crate::{
-    Result, actions::save::save_panes, error::Error, management::archive::v1, tmux, tmux::Tmux,
+    Result,
+    actions::save::save_panes,
+    error::Error,
+    management::archive::v1,
+    tmux::{Tmux, state::client::Client},
 };
 
 /// Client information used to create a headless autosave and report it to Tmux.
 #[derive(Debug, Clone)]
 pub struct AutosaveContext {
-    client: tmux::client::Client,
+    client: Client,
     tmux_target: Option<String>,
 }
 
