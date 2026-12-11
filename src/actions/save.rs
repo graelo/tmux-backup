@@ -6,8 +6,15 @@ use std::thread;
 
 use tempfile::TempDir;
 
-use crate::{Result, management::archive::v1, tmux, tmux::Tmux};
-use tmux_lib::utils;
+use crate::{
+    Result,
+    management::archive::v1,
+    tmux::{
+        Tmux,
+        state::{client::Client, pane::Pane},
+        utils,
+    },
+};
 
 /// Shell commands that are recognized for prompt line dropping.
 ///
@@ -31,7 +38,7 @@ const DETECTED_SHELLS: &[&str] = &["zsh", "bash", "fish"];
 ///
 pub fn save<P: AsRef<Path>>(
     tmux: &Tmux,
-    client: tmux::client::Client,
+    client: Client,
     backup_dirpath: P,
     num_lines_to_drop: usize,
 ) -> Result<(PathBuf, v1::Overview)> {
@@ -115,7 +122,7 @@ fn lines_to_drop_for_pane(pane_command: &str, num_lines_to_drop: usize) -> usize
 /// For each provided pane, retrieve the content and save it into `destination_dir`.
 fn save_panes_content(
     tmux: &Tmux,
-    panes: &[tmux::pane::Pane],
+    panes: &[Pane],
     destination_dir: &Path,
     num_lines_to_drop: usize,
 ) -> Result<()> {
@@ -141,7 +148,7 @@ fn save_panes_content(
 /// Retrieve the content of `pane` and save it into `destination_dir`.
 fn save_pane_content(
     tmux: &Tmux,
-    pane: &tmux::pane::Pane,
+    pane: &Pane,
     destination_dir: &Path,
     num_lines_to_drop: usize,
 ) -> Result<()> {

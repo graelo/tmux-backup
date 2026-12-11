@@ -8,7 +8,14 @@ use std::path::{Path, PathBuf};
 use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 
-use crate::{Result, error::Error, tmux, tmux::Tmux};
+use crate::{
+    Result,
+    error::Error,
+    tmux::{
+        Tmux,
+        state::{client::Client, pane::Pane, session::Session, window::Window},
+    },
+};
 
 /// Version of the archive format.
 pub const FORMAT_VERSION: &str = "1.0";
@@ -38,16 +45,16 @@ pub struct Metadata {
     pub version: String,
 
     /// Tmux client metadata.
-    pub client: tmux::client::Client,
+    pub client: Client,
 
     /// Tmux sessions metadata.
-    pub sessions: Vec<tmux::session::Session>,
+    pub sessions: Vec<Session>,
 
     /// Tmux windows metadata.
-    pub windows: Vec<tmux::window::Window>,
+    pub windows: Vec<Window>,
 
     /// Tmux panes metadata.
-    pub panes: Vec<tmux::pane::Pane>,
+    pub panes: Vec<Pane>,
 }
 
 impl Metadata {
@@ -67,7 +74,7 @@ impl Metadata {
     ///
     /// This is used by autosaves started outside a Tmux client, where the caller has selected a
     /// client explicitly.
-    pub fn new_with_client(tmux: &Tmux, client: tmux::client::Client) -> Result<Self> {
+    pub fn new_with_client(tmux: &Tmux, client: Client) -> Result<Self> {
         let version = FORMAT_VERSION.to_string();
         let sessions = tmux.available_sessions()?;
         let windows = tmux.available_windows()?;
@@ -135,10 +142,7 @@ impl Metadata {
     }
 
     /// Return the list of windows in the provided session.
-    pub fn windows_related_to(
-        &self,
-        session: &tmux::session::Session,
-    ) -> Vec<tmux::window::Window> {
+    pub fn windows_related_to(&self, session: &Session) -> Vec<Window> {
         self.windows
             .iter()
             .filter(|&w| w.sessions.contains(&session.name))
@@ -146,13 +150,14 @@ impl Metadata {
             .collect()
     }
 
-    /// Return the list of panes in the provided window.
-    pub fn panes_related_to(&self, window: &tmux::window::Window) -> Vec<&tmux::pane::Pane> {
-        let pane_ids: HashSet<tmux::pane_id::PaneId> = window.pane_ids().iter().cloned().collect();
-        self.panes
+    /// Return the panes in the provided window, or an error if its layout is invalid.
+    pub fn panes_related_to(&self, window: &Window) -> Result<Vec<&Pane>> {
+        let pane_ids: HashSet<_> = window.pane_ids()?.into_iter().collect();
+        Ok(self
+            .panes
             .iter()
-            .filter(|&p| pane_ids.contains(&p.id))
-            .collect()
+            .filter(|p| pane_ids.contains(&p.id))
+            .collect())
     }
 }
 
@@ -286,6 +291,55 @@ pub fn unpack<P: AsRef<Path>>(
 mod tests {
     use super::*;
     use regex::Regex;
+
+    #[test]
+    fn reads_string_ids_from_existing_metadata() {
+        let json = r#"{
+            "version": "1.0",
+            "client": {"session_name": "work", "last_session_name": ""},
+            "sessions": [{"id": "$1", "name": "work", "dirpath": "/tmp"}],
+            "windows": [{
+                "id": "@5", "index": 0, "is_active": true, "name": "shell",
+                "layout": "64f0,334x85,0,0,11", "sessions": ["work"]
+            }],
+            "panes": [{
+                "id": "%11", "index": 0, "is_active": true, "title": "shell",
+                "dirpath": "/tmp", "command": "sh"
+            }]
+        }"#;
+
+        let metadata: Metadata = serde_json::from_str(json).unwrap();
+        let windows = metadata.windows_related_to(&metadata.sessions[0]);
+        assert_eq!(windows[0].id.as_str(), "@5");
+        let panes = metadata.panes_related_to(&windows[0]).unwrap();
+        assert_eq!(panes[0].id.as_str(), "%11");
+
+        let original: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(serde_json::to_value(metadata).unwrap(), original);
+    }
+
+    #[test]
+    fn panes_related_to_returns_an_error_for_an_invalid_layout() {
+        let mut metadata: Metadata = serde_json::from_str(
+            r#"{
+            "version": "1.0",
+            "client": {"session_name": "", "last_session_name": ""},
+            "sessions": [],
+            "windows": [{
+                "id": "@5", "index": 0, "is_active": true, "name": "shell",
+                "layout": "invalid", "sessions": []
+            }],
+            "panes": []
+        }"#,
+        )
+        .unwrap();
+
+        let window = metadata.windows.remove(0);
+        assert!(matches!(
+            metadata.panes_related_to(&window),
+            Err(Error::TmuxError { .. })
+        ));
+    }
 
     mod backup_filepath_pattern {
         use super::*;
