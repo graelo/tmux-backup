@@ -10,6 +10,9 @@ and this project adheres to
 
 ### Security
 
+- Update `serde_json` to 1.0.157 to resolve RUSTSEC-2026-0649 (deserializing
+  `RawValue` from a `Map` skips JSON validation) and RUSTSEC-2026-0650
+  (parsing `Value` from untrusted input can overflow the stack)
 - Replace the unmaintained `chrono` crate with `jiff` to resolve
   RUSTSEC-2026-0543. Backup filenames keep their six-digit local-time
   timestamp, so existing archives stay readable, and age reports and
@@ -17,6 +20,7 @@ and this project adheres to
 
 ### Changed
 
+- Update patch-level dependencies and bump `jiff` to 1.1
 - Migrate to the new `tmux-lib` API and require tmux 3.8 or later.
 - Restore reports an invalid archived window layout as an error instead of
   panicking. The archive format is unchanged.
